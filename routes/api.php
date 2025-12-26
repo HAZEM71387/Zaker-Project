@@ -15,3 +15,4 @@ Route::post('/chats/{chat}/messages', [ChatController::class, 'addMessage']);
 // AI Model endpoint - Example usage of the AIModelService
 Route::post('/ai/generate-qa', [ChatController::class, 'generateQA']);
 
+

@@ -14,6 +14,7 @@ class Message extends Model
 		'role',
 		'content',
 		'image_path',
+		'from_user',
 	];
 
 	public function chat()
