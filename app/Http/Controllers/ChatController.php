@@ -6,7 +6,6 @@ use App\Models\Chat;
 use App\Models\Message;
 use App\Services\AIModelService;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
 class ChatController extends Controller
@@ -55,20 +54,24 @@ class ChatController extends Controller
     }
 
     /**
-     * Get messages in chat
+     * Get messages in chat with pagination
      */
-    public function listMessages(Chat $chat)
+    public function listMessages(Chat $chat, Request $request)
     {
+        $page = $request->input('page', 1);
+        $limit = $request->input('limit', 12);
+
         $messages = $chat->messages()
-            ->orderBy('created_at')
-            ->get(['id', 'role', 'content', 'image_path', 'created_at'])
-            ->map(function ($message) {
+            ->orderByDesc('created_at')
+            ->paginate($limit, ['*'], 'page', $page);
+
+        $formattedMessages = $messages->map(function ($message) {
                 return [
                     'id' => $message->id,
                     'role' => $message->role,
                     'content' => $message->content,
-                    'image_url' => $message->image_path ? Storage::url($message->image_path) : null,
-                    'date' => $message->created_at->toISOString(),
+                'from_user' => $message->from_user,
+                'created_at' => $message->created_at->toISOString(),
                 ];
             });
 
@@ -77,150 +80,93 @@ class ChatController extends Controller
                 'id' => $chat->id,
                 'title' => $chat->title,
             ],
-            'data' => $messages,
+            'data' => $formattedMessages,
+            'page' => $messages->currentPage(),
+            'limit' => $limit,
+            'total' => $messages->total(),
+            'last_page' => $messages->lastPage(),
         ]);
     }
 
     /**
-     * Add message (with optional AI reply)
+     * Add message and optionally process with AI model
      */
     public function addMessage(Request $request, Chat $chat)
     {
-        \Log::info("Incoming addMessage request", $request->all());
-
         $validated = $request->validate([
-            'role' => ['required', 'in:user,assistant,system'],
-            'content' => ['nullable', 'string'],
-            'title' => ['nullable', 'string', 'max:255'],
-            'model_number' => ['nullable', 'integer', 'in:1,2,3'],
-            'image' => ['nullable'],
-            'image.base64' => ['nullable', 'string'],
-            'image.filename' => ['nullable', 'string', 'max:255'],
+            'type' => ['required', 'integer', 'in:1,2'],
+            'text' => ['required', 'string'],
         ]);
 
-        if (
-            empty($validated['content']) &&
-            !$request->hasFile('image') &&
-            empty($validated['image']['base64'] ?? null)
-        ) {
-            return response()->json([
-                'message' => 'Either content or image is required.',
-            ], 422);
-        }
-
-        // ------------------------------
-        // 🔥 HANDLE IMAGE UPLOAD
-        // ------------------------------
-
-        $imagePath = $this->processImage($request, $validated);
-
-        // ------------------------------
-        // 🔥 CREATE USER MESSAGE
-        // ------------------------------
-
+        // Store user message
         $message = $chat->messages()->create([
-            'role' => $validated['role'],
-            'content' => $validated['content'] ?? '',
-            'image_path' => $imagePath,
+            'role' => 'user',
+            'content' => $validated['text'],
+            'from_user' => true,
         ]);
 
-        // First message → set chat title
+        // Set chat title if empty
         if (empty($chat->title)) {
-            $chat->title = $validated['title']
-                ?? Str::limit($validated['content'] ?? 'Image message', 80);
+            $chat->title = Str::limit($validated['text'], 80);
             $chat->save();
         }
 
         $response = [
-            'message' => 'Message added',
             'data' => [
                 'id' => $message->id,
-                'role' => $message->role,
                 'content' => $message->content,
-                'image_url' => $imagePath ? Storage::url($imagePath) : null,
-                'date' => $message->created_at->toISOString(),
+                'from_user' => $message->from_user,
+                'created_at' => $message->created_at->toISOString(),
             ],
         ];
 
-        // -------------------------------------
-        // 🔥 AUTO CALL AI IF USER SENT MESSAGE
-        // -------------------------------------
-        if ($validated['role'] === 'user') {try {
-    $modelNumber = $validated['model_number'] ?? 1;
-    $context = $validated['content'] ?? 'Image analysis request';
-
-    $fullImagePath = ($modelNumber === 3 && $imagePath)
-        ? Storage::disk('public')->path($imagePath)
-        : null;
-
+        // Process with AI model
+        try {
     $aiService = app(AIModelService::class);
-    $aiResult = $aiService->generateQA($modelNumber, $context, $fullImagePath);
+            $aiResult = $aiService->processTextByType($validated['type'], $validated['text']);
+            $responseData = $aiResult['raw_response'];
 
-    // Extract question and answer
-    $aiQuestion = $aiResult['raw_response']['question'] ?? null;
-    $aiAnswer   = $aiResult['raw_response']['answer'] ?? null;
+            // Format response content based on type
+            $serverResponse = null;
+            if ($validated['type'] === 1) {
+                // Type 1: {question, answer}
+                $serverResponse = [
+                    'question' => $responseData['question'] ?? '',
+                    'answer' => $responseData['answer'] ?? '',
+                ];
+            } elseif ($validated['type'] === 2) {
+                // Type 2: {summary}
+                $serverResponse = [
+                    'summary' => $responseData['summary'] ?? '',
+                ];
+            }
 
-    // ====== RETURN ONLY WHAT YOU WANT ======
-    return response()->json([
-        "ai_question" => $aiQuestion,
-        "ai_answer"   => $aiAnswer,
-        "model_number"  => $modelNumber
-    ], 200);
+            // Store AI response as a new message (store original text and server response)
+            $responseContent = json_encode($serverResponse, JSON_UNESCAPED_UNICODE);
+            $aiMessage = $chat->messages()->create([
+                'role' => 'assistant',
+                'content' => $responseContent,
+                'from_user' => false,
+            ]);
+
+            // Return server response in the requested format
+            $response['server_response'] = [
+                'id' => $aiMessage->id,
+                'type' => $validated['type'],
+                'server_response' => $serverResponse,
+                'created_at' => $aiMessage->created_at->toISOString(),
+                'from_user' => $aiMessage->from_user,
+            ];
 
 } catch (\Exception $e) {
+            // Return error response with server_response field (empty/null)
     return response()->json([
-        "error" => $e->getMessage()
-    ], 500);
-}
-
-
+                'data' => $response['data'],
+                'server_response' => null,
+                'error' => $e->getMessage(),
+            ], 201);
         }
 
         return response()->json($response, 201);
-    }
-
-
-    // ======================================================================
-    // 🔧 IMAGE HANDLING HELPER
-    // ======================================================================
-    private function processImage(Request $request, array $validated)
-    {
-        // regular upload
-        if ($request->hasFile('image')) {
-            return $request->file('image')->store('messages', 'public');
-        }
-
-        // base64 upload
-        if (isset($validated['image']['base64'])) {
-            $base64 = $validated['image']['base64'];
-            $extension = 'png';
-
-            if (preg_match('/data:(.*?);base64,/', $base64, $m)) {
-                $mime = $m[1];
-                $base64 = explode(',', $base64)[1];
-
-                $extension = match ($mime) {
-                    'image/jpeg', 'image/jpg' => 'jpg',
-                    'image/png' => 'png',
-                    'image/gif' => 'gif',
-                    'image/webp' => 'webp',
-                    default => 'png',
-                };
-            }
-
-            $decoded = base64_decode($base64, true);
-
-            if (!$decoded) {
-                throw new \Exception('Invalid base64 image');
-            }
-
-            $filename = ($validated['image']['filename'] ?? Str::uuid()) . "." . $extension;
-            $path = "messages/" . $filename;
-            Storage::disk('public')->put($path, $decoded);
-
-            return $path;
-        }
-
-        return null;
     }
 }

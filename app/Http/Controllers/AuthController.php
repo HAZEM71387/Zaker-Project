@@ -23,6 +23,8 @@ class AuthController extends Controller
 			'password' => $validated['password'],
 		]);
 
+		$token = $user->createToken('auth_token')->plainTextToken;
+
 		return response()->json([
 			'message' => 'Registration successful',
 			'user' => [
@@ -30,6 +32,7 @@ class AuthController extends Controller
 				'name' => $user->name,
 				'email' => $user->email,
 			],
+			'token' => $token,
 		], 201);
 	}
 
@@ -48,6 +51,8 @@ class AuthController extends Controller
 			]);
 		}
 
+		$token = $user->createToken('auth_token')->plainTextToken;
+
 		return response()->json([
 			'message' => 'Login successful',
 			'user' => [
@@ -55,6 +60,7 @@ class AuthController extends Controller
 				'name' => $user->name,
 				'email' => $user->email,
 			],
+			'token' => $token,
 		]);
 	}
 }
