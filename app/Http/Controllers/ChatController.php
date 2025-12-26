@@ -23,6 +23,7 @@ class ChatController extends Controller
 
         $chat = Chat::create([
             'title' => $title,
+            'user_id' => $request->user()->id,
         ]);
 
         return response()->json([
@@ -36,11 +37,12 @@ class ChatController extends Controller
     }
 
     /**
-     * Get all chats
+     * Get all chats for authenticated user
      */
-    public function index()
+    public function index(Request $request)
     {
-        $chats = Chat::orderByDesc('created_at')
+        $chats = Chat::where('user_id', $request->user()->id)
+            ->orderByDesc('created_at')
             ->get(['id', 'title', 'created_at'])
             ->map(function ($chat) {
                 return [
@@ -58,6 +60,11 @@ class ChatController extends Controller
      */
     public function listMessages(Chat $chat, Request $request)
     {
+        // Ensure the chat belongs to the authenticated user
+        if ($chat->user_id !== $request->user()->id) {
+            return response()->json(['message' => 'Unauthorized'], 403);
+        }
+
         $page = $request->input('page', 1);
         $limit = $request->input('limit', 12);
 
@@ -93,6 +100,11 @@ class ChatController extends Controller
      */
     public function addMessage(Request $request, Chat $chat)
     {
+        // Ensure the chat belongs to the authenticated user
+        if ($chat->user_id !== $request->user()->id) {
+            return response()->json(['message' => 'Unauthorized'], 403);
+        }
+
         $validated = $request->validate([
             'type' => ['required', 'integer', 'in:1,2'],
             'text' => ['required', 'string'],
