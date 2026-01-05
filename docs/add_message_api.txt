@@ -1,0 +1,101 @@
+2addMessage API
+
+Endpoint
+- Method: POST
+- URL: /chats/{chat}/messages
+
+Summary
+Adds a message to a chat. Supports text and image messages. When the incoming user message should trigger AI model calls the controller routes requests to different model endpoints:
+- If request contains an image → call MODEL_3_URL and return: {"text":"..."}
+- If request contains `type=1` (header or payload) → call MODEL_1_URL with `context` and return: {"question":"...","answer":"..."}
+- If request contains `type=2` (header or payload) → call MODEL_2_URL with the message `content` and return: {"sammary":"..."}
+- Otherwise → default to MODEL_1 and return question/answer if available
+
+Headers
+- Accept: application/json
+- Content-Type: multipart/form-data (for file uploads) or application/json
+- Optional: `type` header can be used to select model behavior ("1" or "2")
+
+Request (form-data or JSON)
+- role (string, required): "user" | "assistant" | "system"
+- content (string, optional): message text
+- context (string, optional): used when type=1 to provide context for MODEL_1
+- title (string, optional): chat title for first message
+- type (int, optional): 1 or 2 — may be provided as header or body
+- image (file, optional): file upload
+- image[base64] (string, optional): base64 image payload
+- image[filename] (string, optional): filename when using base64
+
+Responses
+- 201 Created
+  - Returned when non-user messages are stored (or when a user message does not trigger AI response flow):
+    {
+      "message": "Message added",
+      "data": {
+        "id": 123,
+        "role": "user",
+        "content": "...",
+        "image_url": "...",
+        "date": "2025-12-22T...Z"
+      }
+    }
+
+- 200 OK (AI model responses)
+  - Image provided (MODEL_3):
+    {"text":"this is the text extract form image"}
+
+  - Type=1 (MODEL_1):
+    {"question":"3fsdfdsf","answer":"fsdfsadfsdf"}
+
+  - Type=2 (MODEL_2):
+    {"sammary":"this is the text "}
+
+  - Default fallback (MODEL_1):
+    {"question":"...","answer":"..."}
+
+- 422 Unprocessable Entity
+  - Missing required fields; example: {"message":"Either content or image is required."}
+
+- 500 Internal Server Error
+  - When model call fails: {"error":"..."}
+
+Examples
+1) Upload image (multipart/form-data)
+- Headers: Content-Type: multipart/form-data
+- Body: role=user, image=@/path/to/photo.jpg
+- Response: {"text":"this is the text extract form image"}
+
+2) Type=1 (JSON)
+POST /chats/45/messages
+Headers: Content-Type: application/json, type: 1
+Body:
+{
+  "role": "user",
+  "context": "Give Q/A for this passage...",
+  "content": "optional text"
+}
+Response: {"question":"3fsdfdsf","answer":"fsdfsadfsdf"}
+
+3) Type=2 (summary)
+Headers: Content-Type: application/json, type: 2
+Body:
+{
+  "role": "user",
+  "content": "sdfsdf"
+}
+Response: {"sammary":"this is the text "}
+
+Environment
+- Ensure the following env vars are set in .env:
+  - MODEL_1_URL (e.g. https://.../generate_qa)
+  - MODEL_2_URL (e.g. http://host:5000/ocr or /generate_qa)
+  - MODEL_3_URL (image OCR endpoint)
+
+Notes
+- The controller accepts either a header `type` or a body `type` value for model selection.
+- Image uploads are saved to the public disk and the path is sent to the MODEL_3 call as a file attachment.
+- Field names returned by models vary; the controller maps common keys: `text`, `extracted_text`, `generated_output`, `question`, `answer`, `summary`/`sammary`.
+- Adjust `AIModelService` if your model returns different keys.
+
+Contact
+- For changes to behavior or response formats, update `app/Http/Controllers/ChatController.php` and `app/Services/AIModelService.php`.

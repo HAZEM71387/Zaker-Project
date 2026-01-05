@@ -16,13 +16,11 @@ class ChatController extends Controller
     public function store(Request $request)
     {
         $validated = $request->validate([
-            'text' => 'required|string|max:1000',
+            'title' => 'nullable|string|max:255',
         ]);
 
-        $title = Str::words($validated['text'], 5);
-
         $chat = Chat::create([
-            'title' => $title,
+            'title' => $validated['title'] ?? null,
             'user_id' => $request->user()->id,
         ]);
 
@@ -117,9 +115,9 @@ class ChatController extends Controller
             'from_user' => true,
         ]);
 
-        // Set chat title if empty
+        // Set chat title if empty (using first 3 words of the message)
         if (empty($chat->title)) {
-            $chat->title = Str::limit($validated['text'], 80);
+            $chat->title = Str::words($validated['text'], 3, '');
             $chat->save();
         }
 
