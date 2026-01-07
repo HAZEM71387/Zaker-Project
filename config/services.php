@@ -35,21 +35,13 @@ return [
         ],
     ],
 
-    /*
-    |--------------------------------------------------------------------------
-    | AI Models Configuration
-    |--------------------------------------------------------------------------
-    |
-    | These are the ngrok URLs for the three separate AI models running
-    | on different machines. Each model is served via FastAPI on port 8000
-    | and exposed through ngrok.
-    |
-    */
+      
 
     'ai_models' => [
         'model_1_url' => env('MODEL_1_URL'),
         'model_2_url' => env('MODEL_2_URL'),
         'model_3_url' => env('MODEL_3_URL'),
+        'huggingface_token' => env('HUGGINGFACE_TOKEN'),
     ],
 
 ];

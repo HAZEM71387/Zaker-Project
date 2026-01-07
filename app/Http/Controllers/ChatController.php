@@ -58,8 +58,7 @@ class ChatController extends Controller
      */
     public function listMessages(Chat $chat, Request $request)
     {
-        // Ensure the chat belongs to the authenticated user
-        if ($chat->user_id !== $request->user()->id) {
+         if ($chat->user_id !== $request->user()->id) {
             return response()->json(['message' => 'Unauthorized'], 403);
         }
 
@@ -73,10 +72,9 @@ class ChatController extends Controller
         $formattedMessages = $messages->map(function ($message) {
                 return [
                     'id' => $message->id,
-                    'role' => $message->role,
                     'content' => $message->content,
-                'from_user' => $message->from_user,
-                'created_at' => $message->created_at->toISOString(),
+                   'from_user' => $message->from_user,
+                   'created_at' => $message->created_at->toISOString(),
                 ];
             });
 
@@ -98,83 +96,103 @@ class ChatController extends Controller
      */
     public function addMessage(Request $request, Chat $chat)
     {
-        // Ensure the chat belongs to the authenticated user
-        if ($chat->user_id !== $request->user()->id) {
+         set_time_limit(100);
+         if ($chat->user_id !== $request->user()->id) {
             return response()->json(['message' => 'Unauthorized'], 403);
         }
-
         $validated = $request->validate([
             'type' => ['required', 'integer', 'in:1,2'],
             'text' => ['required', 'string'],
         ]);
-
-        // Store user message
-        $message = $chat->messages()->create([
+         $message = $chat->messages()->create([
             'role' => 'user',
             'content' => $validated['text'],
             'from_user' => true,
         ]);
 
-        // Set chat title if empty (using first 3 words of the message)
-        if (empty($chat->title)) {
+         if (empty($chat->title)) {
             $chat->title = Str::words($validated['text'], 3, '');
             $chat->save();
         }
 
-        $response = [
-            'data' => [
-                'id' => $message->id,
-                'content' => $message->content,
-                'from_user' => $message->from_user,
-                'created_at' => $message->created_at->toISOString(),
-            ],
-        ];
+        $response = []; // Initialize an empty response array
 
         // Process with AI model
         try {
-    $aiService = app(AIModelService::class);
+            $aiService = app(AIModelService::class);
             $aiResult = $aiService->processTextByType($validated['type'], $validated['text']);
             $responseData = $aiResult['raw_response'];
 
-            // Format response content based on type
-            $serverResponse = null;
+            $serverContent = null; // This will hold the content for the AI message
+            $responsePayload = null; // This will hold the structure for the 'server_response' key in the final API response
+
             if ($validated['type'] === 1) {
-                // Type 1: {question, answer}
-                $serverResponse = [
-                    'question' => $responseData['question'] ?? '',
-                    'answer' => $responseData['answer'] ?? '',
-                ];
+                $qaPairs = [];
+                if (isset($responseData['qa_pairs']) && is_array($responseData['qa_pairs']) && count($responseData['qa_pairs']) > 0) {
+                    foreach ($responseData['qa_pairs'] as $qaPair) {
+                        $qaPairs[] = [
+                            'question' => $qaPair['question'] ?? '',
+                            'answer' => $qaPair['answer'] ?? '',
+                        ];
+                    }
+                } else {
+                    // Fallback for single question/answer if qa_pairs is not present or empty
+                    $qaPairs[] = [
+                        'question' => $responseData['question'] ?? '',
+                        'answer' => $responseData['answer'] ?? '',
+                    ];
+                }
+                $serverContent = json_encode($qaPairs, JSON_UNESCAPED_UNICODE);
+                $responsePayload = $qaPairs; // The server_response key will directly contain the array of QA pairs
+
             } elseif ($validated['type'] === 2) {
-                // Type 2: {summary}
-                $serverResponse = [
+                $summary = [
                     'summary' => $responseData['summary'] ?? '',
+                ];
+                $serverContent = json_encode($summary, JSON_UNESCAPED_UNICODE);
+                $responsePayload = $summary;
+            }
+
+            if ($serverContent !== null) {
+                $aiMessage = $chat->messages()->create([
+                    'role' => 'assistant',
+                    'content' => $serverContent,
+                    'from_user' => false,
+                ]);
+
+                $response['server_response'] = [
+                    'id' => $aiMessage->id,
+                    'type' => $validated['type'],
+                    'server_response' => $responsePayload,
+                    'created_at' => $aiMessage->created_at->toISOString(),
+                    'from_user' => $aiMessage->from_user,
                 ];
             }
 
-            // Store AI response as a new message (store original text and server response)
-            $responseContent = json_encode($serverResponse, JSON_UNESCAPED_UNICODE);
+        } catch (\Exception $e) {
+            $fallbackText = $validated['text'];
+            
+            $fallbackResponsePayload = null;
+            if ($validated['type'] === 1) {
+                $fallbackResponsePayload = [['question' => $validated['text'], 'answer' => $fallbackText]];
+            } else {
+                $fallbackResponsePayload = ['summary' => $fallbackText];
+            }
+
+            $fallbackServerContent = json_encode($fallbackResponsePayload, JSON_UNESCAPED_UNICODE);
             $aiMessage = $chat->messages()->create([
-                'role' => 'assistant',
-                'content' => $responseContent,
+                'role' => 'assistant', 
+                'content' => $fallbackServerContent,
                 'from_user' => false,
             ]);
 
-            // Return server response in the requested format
             $response['server_response'] = [
                 'id' => $aiMessage->id,
                 'type' => $validated['type'],
-                'server_response' => $serverResponse,
+                'server_response' => $fallbackResponsePayload,
                 'created_at' => $aiMessage->created_at->toISOString(),
                 'from_user' => $aiMessage->from_user,
             ];
-
-} catch (\Exception $e) {
-            // Return error response with server_response field (empty/null)
-    return response()->json([
-                'data' => $response['data'],
-                'server_response' => null,
-                'error' => $e->getMessage(),
-            ], 201);
         }
 
         return response()->json($response, 201);
